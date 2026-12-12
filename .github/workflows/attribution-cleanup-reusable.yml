@@ -20,11 +20,9 @@ permissions:
 jobs:
   cleanup:
     name: Remove attribution lines
-    # Bots write no attribution lines. Review events of a pull request from a fork carry a read-only
-    # token; such reviews are left as they are.
-    if: >-
-      github.event.sender.type != 'Bot' &&
-      (github.event_name == 'pull_request_target' || !github.event.pull_request.head.repo.fork)
+    # Bots write no attribution lines. Events of a pull request from a fork carry a read-only token;
+    # such pull requests are left as they are.
+    if: github.event.sender.type != 'Bot' && !github.event.pull_request.head.repo.fork
     # The organisation's own runner where the calling repository sets CI_RUNNER; otherwise a
     # GitHub-hosted runner, which public repositories use without charge.
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}

@@ -4,8 +4,10 @@ name: attribution-cleanup
 # issues, reviews and comments as soon as they are opened or edited. The job is defined once, in the
 # organisation's .github repository; this file is the same in every repository.
 
+# pull_request rather than pull_request_target: GitHub restricts the latter on public repositories,
+# and tool lines only reach pull requests opened from branches of the repository itself.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened]
   pull_request_review:
     types: [submitted, edited]

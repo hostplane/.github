@@ -281,9 +281,9 @@ async function actions() {
 }
 
 // Scheduled or manual run: scans every pull request, issue and comment of the repository. It reaches
-// what the event runs cannot, such as a pull request edited after its merge (GitHub starts no
-// pull_request run for it) or an item changed while the runner was unavailable. Review bodies cannot
-// be listed per repository and are left to the event runs.
+// what the event runs cannot: a pull request merged before the workflow was added and edited later
+// (its own version of the repository has no workflow to run) and an item changed while the runner was
+// unavailable. Review bodies cannot be listed per repository and are left to the event runs.
 async function scan() {
   const repo = `repos/${process.env.GITHUB_REPOSITORY}`;
   const sources = [

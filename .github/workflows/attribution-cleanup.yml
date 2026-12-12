@@ -2,9 +2,10 @@ name: attribution-cleanup
 
 # Removes tool attribution lines (signature, session link, co-author trailer) from pull requests,
 # issues, reviews and comments as soon as they are opened or edited. A daily run, which can also be
-# started by hand, scans the whole repository for what the events cannot reach, such as a pull
-# request edited after its merge. The job is defined once, in the organisation's .github repository;
-# this file is the same in every repository.
+# started by hand, scans the whole repository for what the events cannot reach: a pull request merged
+# before this file was added and edited later, or an item changed while the runner was unavailable.
+# The job is defined once, in the organisation's .github repository; this file is the same in every
+# repository.
 
 # pull_request rather than pull_request_target: GitHub restricts the latter on public repositories,
 # and tool lines only reach pull requests opened from branches of the repository itself.

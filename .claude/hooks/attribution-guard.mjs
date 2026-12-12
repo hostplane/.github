@@ -13,8 +13,10 @@
 //                                           git commit-msg hook: removes attribution lines from the message.
 //   node attribution-guard.mjs pre-push     git pre-push hook: stops a push to a claude/ branch.
 //   node attribution-guard.mjs actions      GitHub Actions step: removes attribution lines from the pull
-//                                           request, issue, review or comment of the workflow event
-//                                           (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_API_URL, GITHUB_TOKEN).
+//                                           request, issue, review or comment of the workflow event; a
+//                                           scheduled or manual run scans the whole repository
+//                                           (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY,
+//                                           GITHUB_API_URL, GITHUB_TOKEN).
 // Only lines that are themselves a signature are removed; text that merely mentions one is kept. The
 // hidden "claude-projects-attribution" comment is not visible on GitHub and is left in place.
 
@@ -262,29 +264,63 @@ async function github(method, endpoint, body) {
 
 // The item is read again instead of taken from the event, so that a later edit is never overwritten.
 async function actions() {
+  const name = process.env.GITHUB_EVENT_NAME;
+  if (name === "schedule" || name === "workflow_dispatch") {
+    await scan();
+    return;
+  }
   const payload = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  const item = eventItem(process.env.GITHUB_EVENT_NAME, payload);
+  const item = eventItem(name, payload);
   if (!item) return;
   const current = await github("GET", item.endpoint);
   if (!current) {
     console.log(`${item.endpoint}: no longer exists.`);
     return;
   }
+  if (!(await cleanItem(item, current))) console.log(`${item.endpoint}: no attribution lines.`);
+}
+
+// Scheduled or manual run: scans every pull request, issue and comment of the repository. It reaches
+// what the event runs cannot, such as a pull request edited after its merge (GitHub starts no
+// pull_request run for it) or an item changed while the runner was unavailable. Review bodies cannot
+// be listed per repository and are left to the event runs.
+async function scan() {
+  const repo = `repos/${process.env.GITHUB_REPOSITORY}`;
+  const sources = [
+    [`${repo}/issues?state=all&`, (item) => `${repo}/${item.pull_request ? "pulls" : "issues"}/${item.number}`, ["title", "body"]],
+    [`${repo}/issues/comments?`, (comment) => `${repo}/issues/comments/${comment.id}`, ["body"]],
+    [`${repo}/pulls/comments?`, (comment) => `${repo}/pulls/comments/${comment.id}`, ["body"]],
+  ];
+  let scanned = 0;
+  let cleaned = 0;
+  for (const [list, endpoint, fields] of sources) {
+    for (let page = 1; ; page += 1) {
+      const items = await github("GET", `${list}per_page=100&page=${page}`);
+      for (const item of items) {
+        scanned += 1;
+        if (await cleanItem({ endpoint: endpoint(item), method: "PATCH", fields }, item)) cleaned += 1;
+      }
+      if (items.length < 100) break;
+    }
+  }
+  console.log(`${scanned} item(s) scanned, ${cleaned} cleaned.`);
+}
+
+// Writes the cleaned fields of an item and reports the removed lines; returns whether it changed.
+async function cleanItem(item, current) {
   const changes = {};
   for (const field of item.fields) {
     if (current[field] == null) continue;
     const cleaned = clean(current[field]);
     if (cleaned !== current[field]) changes[field] = cleaned;
   }
-  if (Object.keys(changes).length === 0) {
-    console.log(`${item.endpoint}: no attribution lines.`);
-    return;
-  }
+  if (Object.keys(changes).length === 0) return false;
   await github(item.method, item.endpoint, changes);
   console.log(`${item.endpoint}: attribution lines removed from ${Object.keys(changes).join(" and ")}.`);
   for (const field of Object.keys(changes)) {
     for (const line of signatureLines(current[field])) console.log(`  ${field}: ${line.trim().slice(0, 160)}`);
   }
+  return true;
 }
 
 // --- Claude Code PreToolUse hook --------------------------------------------------------------

@@ -15,7 +15,8 @@
 //   node attribution-guard.mjs actions      GitHub Actions step: removes attribution lines from the pull
 //                                           request, issue, review or comment of the workflow event
 //                                           (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_API_URL, GITHUB_TOKEN).
-// The hidden "claude-projects-attribution" comment is not visible on GitHub and is left in place.
+// Only lines that are themselves a signature are removed; text that merely mentions one is kept. The
+// hidden "claude-projects-attribution" comment is not visible on GitHub and is left in place.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -23,6 +24,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Any mention of a tool signature, session link or co-author trailer. The hook blocks a call whose
+// text contains one anywhere, since a command line carries its messages inline.
 export const PATTERNS = [
   /claude\.ai\/code/i,
   /generated (with|by) \[?claude code/i,
@@ -30,6 +33,20 @@ export const PATTERNS = [
   /noreply@anthropic\.com/i,
   /\bclaude-session:/i,
 ];
+
+// Lines that a tool writes as its signature: the footer of a pull request, review or comment, a
+// session link on a line of its own, the "Requested by" line of Claude Projects and the commit
+// trailers. They are matched from the start of the line, after quote, emphasis and emoji marks.
+export const SIGNATURES = [
+  /^generated (with|by) \[?claude code\b/i,
+  /^co-authored-by:.*(\bclaude\b|noreply@anthropic\.com)/i,
+  /^claude-session:/i,
+  /^requested by\b.*claude\.ai\//i,
+  /^<?https?:\/\/claude\.ai\/code\S*?>?$/i,
+  /^\[[^\]]*\]\(https?:\/\/claude\.ai\/code[^)]*\)$/i,
+];
+const SIGNATURE_LEAD = /^[\s>*_~]*(?:\p{Extended_Pictographic}\uFE0F?[\s*_~]*)?/u;
+const SIGNATURE_TAIL = /[\s*_~]*$/;
 
 const TOOL_BRANCH = /^(refs\/heads\/)?claude\//i;
 // Hidden comment that Claude Projects writes at the top of a pull request description.
@@ -39,21 +56,34 @@ const RULE = /^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
 
 export const isAttribution = (line) => PATTERNS.some((pattern) => pattern.test(line));
 export const attributionLines = (text) => String(text ?? "").split(/\r?\n/).filter(isAttribution);
+export const isSignature = (line) => {
+  const text = String(line).replace(SIGNATURE_LEAD, "").replace(SIGNATURE_TAIL, "");
+  return SIGNATURES.some((pattern) => pattern.test(text));
+};
+export const signatureLines = (text) => String(text ?? "").split(/\r?\n/).filter(isSignature);
 
-// Removes attribution lines, and the horizontal rule they leave at the end of the text. The rule is
-// also removed from descriptions that carry the Claude Projects marker and were cleaned before.
+// Removes signature lines, and the horizontal rules they leave at the end of the text; a text
+// signed more than once before cleanup ends with several. The rules are also removed from
+// descriptions that carry the Claude Projects marker and were cleaned before.
 export function clean(text) {
   const original = String(text ?? "");
   const lines = original.split(/\r?\n/);
-  const kept = lines.filter((line) => !isAttribution(line));
+  const kept = lines.filter((line) => !isSignature(line));
   const removed = kept.length < lines.length;
+  const signed = removed || PROJECT_MARKER.test(original);
   let end = kept.length;
-  while (end > 0 && kept[end - 1].trim() === "") end -= 1;
-  const rule = end > 0 && RULE.test(kept[end - 1]) && (removed || PROJECT_MARKER.test(original));
-  if (!removed && !rule) return text;
+  let rules = 0;
+  for (;;) {
+    while (end > 0 && kept[end - 1].trim() === "") end -= 1;
+    if (!signed || end === 0 || !RULE.test(kept[end - 1])) break;
+    end -= 1;
+    rules += 1;
+  }
+  if (!removed && rules === 0) return text;
   return kept
-    .slice(0, rule ? end - 1 : end)
+    .slice(0, end)
     .join("\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd();
 }
@@ -252,6 +282,9 @@ async function actions() {
   }
   await github(item.method, item.endpoint, changes);
   console.log(`${item.endpoint}: attribution lines removed from ${Object.keys(changes).join(" and ")}.`);
+  for (const field of Object.keys(changes)) {
+    for (const line of signatureLines(current[field])) console.log(`  ${field}: ${line.trim().slice(0, 160)}`);
+  }
 }
 
 // --- Claude Code PreToolUse hook --------------------------------------------------------------

@@ -1,8 +1,8 @@
-// Claude Code PreToolUse hook and git commit-msg hook for the Hostplane repositories.
-// The same file is kept in every repository (.claude/hooks/attribution-guard.mjs) so that local and
-// cloud sessions apply the same rules:
-//   - commit messages, pull requests, issues and comments carry no tool signature, session link or
-//     co-author trailer;
+// Attribution and branch name rules of the Hostplane repositories, applied by a Claude Code hook, by
+// git hooks and by a GitHub Actions workflow. The same file is kept in every repository
+// (.claude/hooks/attribution-guard.mjs):
+//   - commit messages, pull requests, issues, reviews and comments carry no tool signature, session
+//     link or co-author trailer;
 //   - branches on GitHub take a Conventional Commits type prefix (feat/, fix/, docs/, chore/, ci/),
 //     never claude/. A local branch may keep any name; only the pushed name and the pull request
 //     head are checked.
@@ -10,7 +10,11 @@
 // Usage:
 //   node attribution-guard.mjs              PreToolUse hook (event JSON on stdin); exit code 2 blocks the call.
 //   node attribution-guard.mjs commit-msg <file>
-//                                           Removes attribution lines from the commit message file.
+//                                           git commit-msg hook: removes attribution lines from the message.
+//   node attribution-guard.mjs pre-push     git pre-push hook: stops a push to a claude/ branch.
+//   node attribution-guard.mjs actions      GitHub Actions step: removes attribution lines from the pull
+//                                           request, issue, review or comment of the workflow event
+//                                           (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_API_URL, GITHUB_TOKEN).
 // The hidden "claude-projects-attribution" comment is not visible on GitHub and is left in place.
 
 import fs from "node:fs";
@@ -28,15 +32,30 @@ export const PATTERNS = [
 ];
 
 const TOOL_BRANCH = /^(refs\/heads\/)?claude\//i;
+// Hidden comment that Claude Projects writes at the top of a pull request description.
+const PROJECT_MARKER = /<!--\s*claude-projects-attribution:/;
+// Markdown horizontal rule; a signature is set off from the text by one.
+const RULE = /^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
 
 export const isAttribution = (line) => PATTERNS.some((pattern) => pattern.test(line));
 export const attributionLines = (text) => String(text ?? "").split(/\r?\n/).filter(isAttribution);
 
+// Removes attribution lines, and the horizontal rule they leave at the end of the text. The rule is
+// also removed from descriptions that carry the Claude Projects marker and were cleaned before.
 export function clean(text) {
-  const lines = String(text ?? "").split(/\r?\n/);
+  const original = String(text ?? "");
+  const lines = original.split(/\r?\n/);
   const kept = lines.filter((line) => !isAttribution(line));
-  if (kept.length === lines.length) return text;
-  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  const removed = kept.length < lines.length;
+  let end = kept.length;
+  while (end > 0 && kept[end - 1].trim() === "") end -= 1;
+  const rule = end > 0 && RULE.test(kept[end - 1]) && (removed || PROJECT_MARKER.test(original));
+  if (!removed && !rule) return text;
+  return kept
+    .slice(0, rule ? end - 1 : end)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
 }
 
 // --- commit-msg -------------------------------------------------------------------------------
@@ -144,12 +163,101 @@ function block(lines) {
   process.exit(2);
 }
 
+function blockToolBranches(names) {
+  block([
+    `Blocked: branches on GitHub take a Conventional Commits type prefix, not claude/ (${names.join(", ")}).`,
+    "Push to a branch such as feat/<topic>, fix/<topic>, docs/<topic>, chore/<topic> or ci/<topic> and open the",
+    "pull request from it; the local branch may keep its name. For example: git push -u origin HEAD:feat/<topic>,",
+    "then create the pull request with head feat/<topic>. Name the branch explicitly on every later push.",
+  ]);
+}
+
+const readStdin = async () => {
+  let raw = "";
+  for await (const chunk of process.stdin) raw += chunk;
+  return raw;
+};
+
+// --- pre-push ---------------------------------------------------------------------------------
+
+// git passes one line per ref: <local ref> <local object> <remote ref> <remote object>. A deletion
+// (local object of zeros) removes a branch and passes.
+async function prePush() {
+  const names = (await readStdin())
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([, local, remote]) => remote && !/^0+$/.test(local))
+    .map(([, , remote]) => remote.replace(/^refs\/heads\//, ""))
+    .filter((name) => TOOL_BRANCH.test(name));
+  if (names.length > 0) blockToolBranches([...new Set(names)]);
+}
+
+// --- GitHub Actions ---------------------------------------------------------------------------
+
+// The item of the workflow event: its REST endpoint, the method that updates it and its text fields.
+function eventItem(name, payload) {
+  const repo = `repos/${payload.repository.full_name}`;
+  switch (name) {
+    case "pull_request":
+    case "pull_request_target":
+      return { endpoint: `${repo}/pulls/${payload.pull_request.number}`, method: "PATCH", fields: ["title", "body"] };
+    case "issues":
+      return { endpoint: `${repo}/issues/${payload.issue.number}`, method: "PATCH", fields: ["title", "body"] };
+    case "issue_comment":
+      return { endpoint: `${repo}/issues/comments/${payload.comment.id}`, method: "PATCH", fields: ["body"] };
+    case "pull_request_review":
+      return {
+        endpoint: `${repo}/pulls/${payload.pull_request.number}/reviews/${payload.review.id}`,
+        method: "PUT",
+        fields: ["body"],
+      };
+    case "pull_request_review_comment":
+      return { endpoint: `${repo}/pulls/comments/${payload.comment.id}`, method: "PATCH", fields: ["body"] };
+    default:
+      return null;
+  }
+}
+
+async function github(method, endpoint, body) {
+  const response = await fetch(`${process.env.GITHUB_API_URL}/${endpoint}`, {
+    method,
+    headers: { accept: "application/vnd.github+json", authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
+    body: body && JSON.stringify(body),
+  });
+  // The item may be deleted before the job runs; there is nothing left to clean then.
+  if (method === "GET" && response.status === 404) return null;
+  if (!response.ok) throw new Error(`${method} ${endpoint}: HTTP ${response.status} ${await response.text()}`);
+  return response.json();
+}
+
+// The item is read again instead of taken from the event, so that a later edit is never overwritten.
+async function actions() {
+  const payload = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  const item = eventItem(process.env.GITHUB_EVENT_NAME, payload);
+  if (!item) return;
+  const current = await github("GET", item.endpoint);
+  if (!current) {
+    console.log(`${item.endpoint}: no longer exists.`);
+    return;
+  }
+  const changes = {};
+  for (const field of item.fields) {
+    if (current[field] == null) continue;
+    const cleaned = clean(current[field]);
+    if (cleaned !== current[field]) changes[field] = cleaned;
+  }
+  if (Object.keys(changes).length === 0) {
+    console.log(`${item.endpoint}: no attribution lines.`);
+    return;
+  }
+  await github(item.method, item.endpoint, changes);
+  console.log(`${item.endpoint}: attribution lines removed from ${Object.keys(changes).join(" and ")}.`);
+}
+
 // --- Claude Code PreToolUse hook --------------------------------------------------------------
 
 async function hook() {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
-  const event = JSON.parse(raw || "{}");
+  const event = JSON.parse((await readStdin()) || "{}");
   const tool = event.tool_name ?? "";
   const input = event.tool_input ?? {};
   const cwd = event.cwd ?? process.cwd();
@@ -172,14 +280,7 @@ async function hook() {
   }
 
   const toolBranches = [...new Set(branches.filter((name) => TOOL_BRANCH.test(name)))];
-  if (toolBranches.length > 0) {
-    block([
-      `Blocked: branches on GitHub take a Conventional Commits type prefix, not claude/ (${toolBranches.join(", ")}).`,
-      "Push to a branch such as feat/<topic>, fix/<topic>, docs/<topic>, chore/<topic> or ci/<topic> and open the",
-      "pull request from it; the local branch may keep its name. For example: git push -u origin HEAD:feat/<topic>,",
-      "then create the pull request with head feat/<topic>. Name the branch explicitly on every later push.",
-    ]);
-  }
+  if (toolBranches.length > 0) blockToolBranches(toolBranches);
 
   const found = [...new Set(texts.flatMap(attributionLines).map((line) => line.trim()))];
   if (found.length > 0) {
@@ -194,6 +295,9 @@ async function hook() {
 // --- entry ------------------------------------------------------------------------------------
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === "commit-msg") commitMsg(process.argv[3]);
+  const [mode, file] = process.argv.slice(2);
+  if (mode === "commit-msg") commitMsg(file);
+  else if (mode === "pre-push") await prePush();
+  else if (mode === "actions") await actions();
   else await hook();
 }

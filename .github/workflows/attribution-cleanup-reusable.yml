@@ -1,0 +1,43 @@
+name: attribution-cleanup-reusable
+
+# Removes tool attribution lines from the pull request, issue, review or comment whose event started
+# the calling attribution-cleanup workflow. The lines are recognised by the attribution guard kept in
+# this repository (.claude/hooks/attribution-guard.mjs).
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label; the calling repository passes its CI_RUNNER variable.
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  cleanup:
+    name: Remove attribution lines
+    # Bots write no attribution lines. Review events of a pull request from a fork carry a read-only
+    # token; such reviews are left as they are.
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'pull_request_target' || !github.event.pull_request.head.repo.fork)
+    # The organisation's own runner where the calling repository sets CI_RUNNER; otherwise a
+    # GitHub-hosted runner, which public repositories use without charge.
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - name: Check out the attribution guard
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/.github
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Remove attribution lines
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .claude/hooks/attribution-guard.mjs actions

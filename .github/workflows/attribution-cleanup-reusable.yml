@@ -26,6 +26,7 @@ jobs:
     # The organisation's own runner where the calling repository sets CI_RUNNER; otherwise a
     # GitHub-hosted runner, which public repositories use without charge.
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       - name: Check out the attribution guard
         uses: actions/checkout@v7

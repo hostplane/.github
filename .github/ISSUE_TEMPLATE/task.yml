@@ -1,29 +1,29 @@
 name: Task
-description: Planlanan bir iş veya iyileştirme
+description: A planned piece of work or improvement
 body:
   - type: textarea
     id: goal
     attributes:
-      label: Amaç
-      description: İşin neden yapıldığı ve beklenen sonuç.
+      label: Goal
+      description: Why the work is needed and the expected outcome.
     validations:
       required: true
   - type: textarea
     id: scope
     attributes:
-      label: Kapsam
-      description: Yapılacak adımlar.
+      label: Scope
+      description: Steps to be taken.
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: Tamamlanma ölçütü
-      description: İşin bittiğini gösteren koşullar.
+      label: Acceptance criteria
+      description: Conditions that show the work is complete.
     validations:
       required: true
   - type: textarea
     id: notes
     attributes:
-      label: Notlar
-      description: Bağımlılıklar, bağlantılar ve ek bilgi.
+      label: Notes
+      description: Dependencies, links and additional information.

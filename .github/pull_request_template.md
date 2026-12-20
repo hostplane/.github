@@ -1,17 +1,17 @@
-## Özet
+## Summary
 
-<!-- Değişikliğin amacı ve kapsamı. -->
+<!-- Purpose and scope of the change. -->
 
-## Değişiklikler
+## Changes
 
 -
 
-## Doğrulama
+## Verification
 
-<!-- Nasıl test edildiği veya gözden geçirildiği. -->
+<!-- How the change was tested or reviewed. -->
 
-## Kontrol listesi
+## Checklist
 
-- [ ] Sabit kodlanmış değer veya gizli bilgi içermiyor
-- [ ] İlgili dokümantasyon güncellendi
-- [ ] Adlandırma ve yapı mevcut düzenle tutarlı
+- [ ] Contains no hardcoded values or secrets
+- [ ] Related documentation is updated
+- [ ] Naming and structure follow the existing conventions

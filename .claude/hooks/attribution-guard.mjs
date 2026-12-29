@@ -1,17 +1,17 @@
-// Attribution and branch name rules of the Hostplane repositories, applied by a Claude Code hook, by
+// Attribution and branch name rules of the Hostplane repositories, applied by an agent hook (Claude Code, Codex), by
 // git hooks and by a GitHub Actions workflow. The same file is kept in every repository
 // (.claude/hooks/attribution-guard.mjs):
 //   - commit messages, pull requests, issues, reviews and comments carry no tool signature, session
 //     link or co-author trailer;
 //   - branches on GitHub take a Conventional Commits type prefix (feat/, fix/, docs/, chore/, ci/),
-//     never claude/. A local branch may keep any name; only the pushed name and the pull request
+//     never claude/ or codex/. A local branch may keep any name; only the pushed name and the pull request
 //     head are checked.
 //
 // Usage:
 //   node attribution-guard.mjs              PreToolUse hook (event JSON on stdin); exit code 2 blocks the call.
 //   node attribution-guard.mjs commit-msg <file>
 //                                           git commit-msg hook: removes attribution lines from the message.
-//   node attribution-guard.mjs pre-push     git pre-push hook: stops a push to a claude/ branch.
+//   node attribution-guard.mjs pre-push     git pre-push hook: stops a push to a claude/ or codex/ branch.
 //   node attribution-guard.mjs actions      GitHub Actions step: removes attribution lines from the pull
 //                                           request, issue, review or comment of the workflow event; a
 //                                           scheduled or manual run scans the whole repository
@@ -30,9 +30,10 @@ import { fileURLToPath } from "node:url";
 // text contains one anywhere, since a command line carries its messages inline.
 export const PATTERNS = [
   /claude\.ai\/code/i,
-  /generated (with|by) \[?claude code/i,
-  /co-authored-by:\s*claude\b/i,
-  /noreply@anthropic\.com/i,
+  /chatgpt\.com\/codex\//i,
+  /generated (with|by) \[?(claude code|codex)\b/i,
+  /co-authored-by:\s*(claude|codex)\b/i,
+  /noreply@(anthropic|openai)\.com/i,
   /\bclaude-session:/i,
 ];
 
@@ -40,8 +41,9 @@ export const PATTERNS = [
 // session link on a line of its own, the "Requested by" line of Claude Projects and the commit
 // trailers. They are matched from the start of the line, after quote, emphasis and emoji marks.
 export const SIGNATURES = [
-  /^generated (with|by) \[?claude code\b/i,
-  /^co-authored-by:.*(\bclaude\b|noreply@anthropic\.com)/i,
+  /^generated (with|by) \[?(claude code|codex)\b/i,
+  /^co-authored-by:.*(\b(claude|codex)\b|noreply@(anthropic|openai)\.com)/i,
+  /^<?https?:\/\/chatgpt\.com\/codex\/\S*?>?$/i,
   /^claude-session:/i,
   /^requested by\b.*claude\.ai\//i,
   /^<?https?:\/\/claude\.ai\/code\S*?>?$/i,
@@ -50,7 +52,7 @@ export const SIGNATURES = [
 const SIGNATURE_LEAD = /^[\s>*_~]*(?:\p{Extended_Pictographic}\uFE0F?[\s*_~]*)?/u;
 const SIGNATURE_TAIL = /[\s*_~]*$/;
 
-const TOOL_BRANCH = /^(refs\/heads\/)?claude\//i;
+const TOOL_BRANCH = /^(refs\/heads\/)?(claude|codex)\//i;
 // Hidden comment that Claude Projects writes at the top of a pull request description.
 const PROJECT_MARKER = /<!--\s*claude-projects-attribution:/;
 // Markdown horizontal rule; a signature is set off from the text by one.
@@ -197,7 +199,7 @@ function block(lines) {
 
 function blockToolBranches(names) {
   block([
-    `Blocked: branches on GitHub take a Conventional Commits type prefix, not claude/ (${names.join(", ")}).`,
+    `Blocked: branches on GitHub take a Conventional Commits type prefix, not claude/ or codex/ (${names.join(", ")}).`,
     "Push to a branch such as feat/<topic>, fix/<topic>, docs/<topic>, chore/<topic> or ci/<topic> and open the",
     "pull request from it; the local branch may keep its name. For example: git push -u origin HEAD:feat/<topic>,",
     "then create the pull request with head feat/<topic>. Name the branch explicitly on every later push.",
@@ -323,7 +325,7 @@ async function cleanItem(item, current) {
   return true;
 }
 
-// --- Claude Code PreToolUse hook --------------------------------------------------------------
+// --- PreToolUse hook (Claude Code, Codex) -----------------------------------------------------
 
 async function hook() {
   const event = JSON.parse((await readStdin()) || "{}");
@@ -334,7 +336,7 @@ async function hook() {
   let branches = [];
 
   if (/^(Bash|PowerShell)$/.test(tool)) {
-    const command = String(input.command ?? "");
+    const command = Array.isArray(input.command) ? input.command.join(" ") : String(input.command ?? "");
     branches = remoteBranches(command, cwd);
     if (WRITE_COMMAND.test(command)) {
       texts = [command, ...referencedFiles(command, cwd).map((file) => fs.readFileSync(file, "utf8"))];
